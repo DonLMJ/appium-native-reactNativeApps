@@ -1,0 +1,107 @@
+Appium-Overnight:
+    Next steps:
+    - Check out [Getting started with iOS
+      apps](https://devcenter.bitrise.io/en/getting-started/getting-started-with-ios-apps.html).
+    steps:
+    - activate-ssh-key@4: {}
+    - git-clone@8: {}
+    - git-clone@8:
+        inputs:
+        - repository_url: git@bitbucket.org:pulselive/appium-template.git
+        - branch: main
+        - clone_into_dir: "$BITRISE_SOURCE_DIR/appium-template"
+    - script@1:
+        title: List available iOS simulators and runtimes
+        inputs:
+        - content: |
+            #!/bin/bash
+            set -e
+
+            echo "=== Available simulators ==="
+            xcrun simctl list devices
+
+            echo "=== Available runtimes ==="
+            xcrun simctl list runtimes
+    - certificate-and-profile-installer@1: {}
+    - script-runner@0:
+        title: Set up certificate
+        inputs:
+        - file_path: "$APPIUM_SOURCE_DIR/appium-template/Scripts/Certificate/setupCertifi\
+            cate.sh"
+    - script@1:
+        title: Check project structure
+        inputs:
+        - content: |
+            echo "Listing project structure:"
+            ls -R /Users/vagrant/git
+    - set-xcode-build-number@2: {}
+    - recreate-user-schemes@1: {}
+    - xcode-build-for-simulator@3:
+        inputs:
+        - project_path: "$BITRISE_PROJECT_PATH"
+        - scheme: "$BITRISE_SCHEME"
+        - configuration: Debug
+        - xcodebuild_options: "-skipMacroValidation -derivedDataPath
+            ~/Library/Developer/Xcode/DerivedData\n"
+    - script-runner@0:
+        inputs:
+        - file_path: "$APPIUM_SOURCE_DIR/appium-template/Scripts/generateQAOutput.sh"
+    - script@1:
+        title: Check project structure
+        inputs:
+        - content: "#!/bin/bash
+
+            set -e
+
+            echo \"📁 Listing project structure:\"
+
+            ls -R /Users/vagrant/git
+
+
+            echo \"\"
+
+            echo \"📦 Listing Xcode DerivedData contents (before cleanup):\"
+
+            ls -R ~/Library/Developer/Xcode/DerivedData || echo \"No DerivedData
+            found.\"\n"
+    - xcode-start-simulator@0:
+        title: Start Simulator Boot
+        inputs:
+        - destination: platform=iOS
+            Simulator,name=${BITRISE_IOS_DEVICE_NAME},OS=${BITRISE_IOS_PLATFORM_VERSION}
+        - wait_for_boot_timeout: 180
+    - script@1:
+        title: Prepare iOS simulator for Appium
+        inputs:
+        - content: "#!/bin/bash
+
+            set -e
+
+            echo \"🧹 Disabling animations for stability...\"
+
+            defaults write com.apple.Accessibility ReduceMotionEnabled -bool
+            true
+
+            defaults write com.apple.Accessibility PrefersCrossFadeTransitions
+            -bool true
+
+
+            echo \"✅ Simulator ready for Appium\"\n"
+    - script-runner@0:
+        inputs:
+        - file_path: "$APPIUM_SOURCE_DIR/appium-template/Scripts/bitriseScript.sh"
+        title: Run Appium WDIO tests
+    - script-runner@0:
+        inputs:
+        - file_path: "$APPIUM_SOURCE_DIR/appium-template/Scripts/export-allure.sh"
+        title: Export Allure Report
+        is_always_run: true
+    - script-runner@0:
+        inputs:
+        - file_path: "$APPIUM_SOURCE_DIR/appium-template/Scripts/slack-report.sh"
+        title: Post Slack Report
+    - deploy-to-bitrise-io@2: {}
+    meta:
+      bitrise.io:
+        stack: osx-xcode-16.3.x
+        machine_type_id: g2-m1.4core

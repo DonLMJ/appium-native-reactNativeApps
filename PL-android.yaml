@@ -1,0 +1,235 @@
+Appium-Overnight:
+    steps:
+    - set-java-version@1:
+        inputs:
+        - set_java_version: '17'
+    - activate-ssh-key@4: {}
+    - script@1:
+        title: List available Android simulators and runtimes
+        inputs:
+        - content: |
+            #!/bin/bash
+            set -e
+
+            echo "=== Available Android Virtual Devices (AVDs) ==="
+            $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager list avd
+
+            echo "=== Available Android SDK System Images / Runtimes ==="
+            $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --list | grep "system-images"
+    - git-clone@8: {}
+    - git-clone@8:
+        inputs:
+        - repository_url: git@bitbucket.org:pulselive/appium-template.git
+        - branch: main
+        - clone_into_dir: "$BITRISE_SOURCE_DIR/appium-template"
+    - script-runner@0:
+        inputs:
+        - file_path: "$BITRISE_APPIUM_REPO/Scripts/Certificate/setupCertificate.sh"
+        title: Setup Certificate
+    - avd-manager@1:
+        inputs:
+        - abi: x86_64
+        - device: "$BITRISE_ANDROID_DEVICE_NAME"
+        - profile: "$BITRISE_ANDROID_DEVICE_NAME"
+        - tag: google_apis
+        - api_level: "$BITRISE_ANDROID_API_LEVEL"
+        - create_command_flags: "--device $BITRISE_ANDROID_DEVICE_NAME --sdcard 2048M"
+        - start_command_flags: "-camera-back none -camera-front none -no-boot-anim -gpu
+            swiftshader_indirect -no-snapshot -noaudio"
+    - cache-pull@2: {}
+    - script:
+        title: Get Credentials
+        inputs:
+        - content: |-
+            #!/bin/bash
+            # --- Preparations
+            mkdir "downloads"
+
+            # --- Download
+            curl -Lfo "downloads/resource.zip" "$BITRISEIO_CREDENTIALS_PL_ZIP_URL"
+            curl_result=$?
+            if [ $curl_result -eq 0 ]; then
+              echo " (i) Download OK (not an error response)"
+            else
+              echo " [!] Download failed (error code: $curl_result)"
+              exit $curl_result
+            fi;
+
+            # --- Unzip
+            unzip -j -o downloads/resource.zip
+            unzip_result=$?
+            if [ $unzip_result -eq 0 ]; then
+              echo " (i) Unzip OK"
+            else
+              echo " [!] Unzip failed (error code: $unzip_result)"
+              exit $unzip_result
+            fi;
+
+            exit 0
+    - script@1:
+        title: Fix Android SDK for Appium Doctor
+        inputs:
+        - content: |-
+            #!/bin/bash
+            set -e
+
+            echo "=== Ensuring Android SDK and cmdline-tools are properly installed ==="
+
+            # Add platform-tools and cmdline-tools to PATH
+            export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+
+            # Install cmdline-tools if missing
+            if [ ! -d "$ANDROID_HOME/cmdline-tools/latest" ]; then
+            echo "Installing latest cmdline-tools..."
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            cd "$ANDROID_HOME/cmdline-tools"
+            curl -Lo commandlinetools.zip https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip
+            unzip -o commandlinetools.zip
+            mv cmdline-tools latest
+            fi
+
+            # Accept licenses
+            yes | sdkmanager --licenses
+
+            # Install required SDK packages for Appium
+            sdkmanager "platform-tools" "emulator" "platforms;android-33" "build-tools;33.0.2" "system-images;android-33;google_apis;x86_64"
+
+            # Symlink old 'android' command (needed by Appium Doctor)
+            ANDROID_CMD="$ANDROID_HOME/tools/android"
+            if [ ! -f "$ANDROID_CMD" ]; then
+            mkdir -p "$(dirname "$ANDROID_CMD")"
+            ln -s "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "$ANDROID_CMD"
+            echo "Linked sdkmanager -> android for Appium Doctor"
+            fi
+
+            # Optional tools for Appium
+            if ! command -v ffmpeg &>/dev/null; then
+            apt-get update && apt-get install -y ffmpeg
+            fi
+
+            if [ ! -f "$ANDROID_HOME/tools/bin/bundletool.jar" ]; then
+            mkdir -p "$ANDROID_HOME/tools/bin"
+            curl -Lo "$ANDROID_HOME/tools/bin/bundletool.jar" https://github.com/google/bundletool/releases/latest/download/bundletool-all.jar
+            fi
+
+            # Install only mjpeg-consumer (skip opencv4nodejs)
+            npm install -g mjpeg-consumer
+
+            echo "=== Android SDK and tools fixed for Appium ==="
+            npx appium-doctor --android
+    - install-missing-android-tools@3:
+        inputs:
+        - gradlew_path: "$PROJECT_LOCATION/gradlew"
+    - change-android-versioncode-and-versionname@1:
+        inputs:
+        - build_gradle_path: "$PROJECT_LOCATION/$MODULE/$GRADLE_BUILD_FILE_PATH"
+    - gradle-runner@3:
+        inputs:
+        - gradle_task: assembleDevDebug
+    - deploy-to-bitrise-io@2: {}
+    - cache-push@2: {}
+    - script-runner@0:
+        inputs:
+        - file_path: "$BITRISE_APPIUM_REPO/Scripts/generateQAOutput.sh"
+        title: Generate QA Output
+    - script@1:
+        title: List Available Android Emulators
+        inputs:
+        - content: "#!/bin/bash
+
+            set -e
+
+
+            echo \"📱 Listing available Android Virtual Devices (AVDs)...\"
+
+            echo \"-----------------------------------------------------\"
+
+            \"$ANDROID_HOME/emulator/emulator\" -list-avds || {
+
+            \  echo \"⚠️ No AVDs found!\"
+
+            }
+
+
+            echo \"\"
+
+            echo \"🧠 Checking currently running emulators:\"
+
+            adb devices || echo \"⚠️ adb not connected yet\"
+
+
+            echo \"\"
+
+            echo \"🔧 Listing available system images (useful for debugging):\"
+
+            \"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\" --list | grep
+            \"system-images\" || echo \"⚠️ No system images info\""
+    - script@1:
+        title: Wait for emulator boot and settle
+        inputs:
+        - content: |
+            #!/bin/bash
+            echo "⏳ Waiting for emulator to fully boot..."
+            adb wait-for-device
+            adb shell getprop sys.boot_completed
+            # Sometimes it returns '1' before UI is really ready, so add a manual delay
+            sleep 90
+            echo "✅ Emulator booted and ready."
+    - script@1:
+        title: Prepare simulator for Appium
+        is_always_run: true
+        inputs:
+        - content: "#!/bin/bash
+
+            set +e
+
+            echo \"🛠 Wake and unlock the emulator before running tests\"
+
+            adb shell input keyevent 82 adb shell wm dismiss-keyguard
+
+            #echo \"🛠Disable Chrome\"
+
+            #adb shell pm disable-user --user 0 com.android.chrome || true
+
+            adb shell settings put global window_animation_scale 0
+
+            adb shell settings put global transition_animation_scale 0
+
+            adb shell settings put global animator_duration_scale 0
+
+            adb shell settings put secure show_ime_with_hard_keyboard 0
+
+            sleep 10
+
+            echo \"✅ Emulator stabilized and ready for tests.\"\n"
+    - script@1:
+        title: Verify Android Environment
+        inputs:
+        - content: |
+            echo "Checking Appium dependencies..."
+            npx appium-doctor --android
+
+            echo "Listing connected Android devices..."
+            adb devices
+    - script-runner@0:
+        inputs:
+        - file_path: "$BITRISE_APPIUM_REPO/Scripts/bitriseScript.sh"
+        title: Run Appium WDIO tests
+    - script-runner@0:
+        inputs:
+        - file_path: "$BITRISE_APPIUM_REPO/Scripts/export-allure.sh"
+        title: Export Allure Report
+        is_always_run: true
+    - script-runner@0:
+        inputs:
+        - file_path: "$BITRISE_APPIUM_REPO/Scripts/slack-report.sh"
+        title: Post Slack Report
+    - deploy-to-bitrise-io@2: {}
+    - cache-push@2: {}
+    envs:
+    - BITRISE_IS_QA_BUILD: 'true'
+      opts:
+        is_expand: false
+    meta:
+      bitrise.io:
+        machine_type_id: elite
